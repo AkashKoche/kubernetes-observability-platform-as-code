@@ -1,0 +1,22 @@
+# manifests/backup/velero-schedule.yaml
+#
+# Phase 4: previously nothing backed up the Prometheus TSDB PVC or
+# Grafana's dashboard-state PVC -- losing either PVC meant losing all
+# history / manual dashboard edits permanently. Assumes Velero is already
+# installed cluster-wide with a VolumeSnapshotLocation configured (Velero
+# itself is a cluster-level concern typically owned by platform/infra
+# tooling, not this repo -- only the backup *schedule* for this namespace
+# lives here).
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: monitoring-namespace-daily
+  namespace: velero
+spec:
+  schedule: "0 3 * * *"   # 03:00 daily
+  template:
+    includedNamespaces:
+      - monitoring
+    snapshotVolumes: true
+    defaultVolumesToFsBackup: true
+    ttl: 336h0m0s          # retain 14 days of daily backups

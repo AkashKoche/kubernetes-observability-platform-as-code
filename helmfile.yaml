@@ -1,0 +1,64 @@
+repositories:
+  - name: prometheus-community
+    url: https://prometheus-community.github.io/helm-charts
+  - name: external-secrets
+    url: https://charts.external-secrets.io
+
+# Declares the environments this repo supports. Select one with
+# `helmfile -e <name> apply` (e.g. `helmfile -e prod apply`). Each name
+# maps directly to charts/kube-prometheus-stack/environments/<name>.yaml
+# via {{ .Environment.Name }} in the release's values: list below.
+#
+# If -e is omitted, Helmfile falls back to its built-in 'default'
+# environment, which has no matching overlay file here on purpose --
+# that makes an unqualified `helmfile apply` fail loudly instead of
+# silently deploying with the wrong environment's sizing/HA settings.
+environments:
+  dev: {}
+  staging: {}
+  prod: {}
+
+releases:
+
+  # Phase 4: installs the External Secrets Operator CRDs/controller.
+  # kube-prometheus-stack's postRenderer applies ExternalSecret objects
+  # (grafana-admin, alertmanager-custom-config) via kustomize -- those
+  # CRDs must exist first, hence the 'needs' dependency below.
+  - name: external-secrets
+    namespace: monitoring
+    chart: external-secrets/external-secrets
+    version: 0.9.20
+    values:
+      - installCRDs: true
+    hooks:
+      - events: ["presync"]
+        showlogs: true
+        command: "kubectl"
+        args: ["apply", "-f", "manifests/namespace.yaml"]
+
+  - name: kube-prometheus-stack
+    namespace: monitoring
+    chart: prometheus-community/kube-prometheus-stack
+    version: 48.1.1
+    needs:
+      - monitoring/external-secrets
+    values:
+      - charts/kube-prometheus-stack/values.yaml
+      - charts/kube-prometheus-stack/environments/{{ .Environment.Name }}.yaml
+    labels:
+      component: monitoring
+
+    # Namespace no longer comes from a Helm release (stable/raw is
+    # deprecated / unresolvable with only prometheus-community registered).
+    # Applied directly via kubectl before the chart installs.
+    hooks:
+      - events: ["presync"]
+        showlogs: true
+        command: "kubectl"
+        args: ["apply", "-f", "manifests/namespace.yaml"]
+
+    # Runs prometheus-rules/, grafana-dashboards/, ExternalSecrets, and
+    # NetworkPolicies through kustomize after Helm renders, so all of them
+    # actually reach the cluster alongside the chart.
+    postRenderer:
+      - path: scripts/kustomize-post-renderer.sh

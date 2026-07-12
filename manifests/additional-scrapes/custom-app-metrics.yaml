@@ -1,0 +1,94 @@
+# manifests/additional-scrapes/custom-app-metrics.yaml
+#
+# Additional scrape configuration for custom application metrics.
+# Packaged into the 'custom-additional-scrape-configs-secret' Secret by
+# kustomization.yaml, and consumed via
+# prometheus.prometheusSpec.additionalScrapeConfigsSecret in values.yaml.
+# This is now the ONLY place additional scrape jobs are defined -- do not
+# add a parallel additionalScrapeConfigs: block back into values.yaml, the
+# chart only honors one mechanism at a time.
+---
+
+# Moved here from values.yaml's old inline additionalScrapeConfigs, which
+# was silently conflicting with additionalScrapeConfigsSecret.
+- job_name: 'kubernetes-services'
+  kubernetes_sd_configs:
+    - role: endpoints
+  relabel_configs:
+    - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_scrape]
+      action: keep
+      regex: true
+    - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_path]
+      action: replace
+      target_label: __metrics_path__
+      regex: (.+)
+    - source_labels: [__address__, __meta_kubernetes_service_annotation_prometheus_io_port]
+      action: replace
+      regex: ([^:]+)(?::\d+)?;(\d+)
+      replacement: $1:$2
+      target_label: __address__
+    - action: labelmap
+      regex: __meta_kubernetes_service_label_(.+)
+    - source_labels: [__meta_kubernetes_namespace]
+      action: replace
+      target_label: kubernetes_namespace
+    - source_labels: [__meta_kubernetes_service_name]
+      action: replace
+      target_label: kubernetes_name
+
+- job_name: 'custom-application-metrics'
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  metrics_path: '/metrics'
+  scheme: https
+
+  # Static targets (replace with your actual endpoints)
+  static_configs:
+    - targets: ['app1.example.com:8080', 'app2.example.com:8081']
+      labels:
+        team: 'backend'
+        environment: 'production'
+        application: 'custom-app'
+
+    - targets: ['staging-app.example.com:8080']
+      labels:
+        team: 'backend'
+        environment: 'staging'
+        application: 'custom-app'
+
+  # Phase 4: previously commented out entirely, meaning any real endpoint
+  # here would have been scraped unauthenticated over plaintext HTTP.
+  # tls_config below enables real certificate verification (no
+  # insecure_skip_verify). basic_auth's password comes from a file mounted
+  # from a Secret -- not a literal value here -- so no credential is ever
+  # committed to this repo. The Secret itself is populated by
+  # manifests/external-secrets/custom-app-metrics-basic-auth-external-secret.yaml,
+  # and mounted into the Prometheus pod via prometheus.prometheusSpec.secrets
+  # in values.yaml.
+  tls_config:
+    insecure_skip_verify: false
+  basic_auth:
+    username: 'metrics-reader'
+    password_file: /etc/prometheus/secrets/custom-app-metrics-basic-auth/password
+
+  # Optional: Relabeling configurations
+  relabel_configs:
+    - source_labels: [__address__]
+      target_label: instance
+      regex: '([^:]+):.*'
+      replacement: '$1'
+
+- job_name: 'legacy-system-metrics'
+  scrape_interval: 30s
+  metrics_path: '/prometheus'
+  
+  static_configs:
+    - targets: ['legacy.example.com:9090']
+      labels:
+        team: 'legacy'
+        environment: 'production'
+        system: 'old-monolith'
+
+  # Optional: HTTP client configuration
+  http_client_config:
+    follow_redirects: true

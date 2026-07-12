@@ -1,0 +1,22 @@
+# Prod environment overlay -- merged on top of values.yaml by helmfile.
+# HA for both Prometheus and Alertmanager. Storage/retention match the
+# original values.yaml defaults (50Gi / 30d / 30GB) so prod behavior is
+# unchanged from before this refactor.
+prometheus:
+  prometheusSpec:
+    replicas: 2
+    # NOTE: 2 Prometheus replicas each scrape independently and are NOT
+    # deduplicated by default. Grafana datasources / alert routing should
+    # tolerate duplicate series, or a Thanos/Cortex query layer should be
+    # added in front for true HA reads. Tracked as a follow-up beyond this
+    # phase -- replicas: 2 alone buys availability (one can go down without
+    # losing scraping), not query-time deduplication.
+
+alertmanager:
+  alertmanagerSpec:
+    # Odd replica count for gossip-protocol quorum.
+    replicas: 3
+
+grafana:
+  persistence:
+    size: 10Gi

@@ -1,0 +1,180 @@
+# manifests/network-policies/monitoring-network-policies.yaml
+#
+# Phase 4: nothing previously restricted who could reach Prometheus,
+# Alertmanager, or Grafana inside the cluster. Default-deny ingress in the
+# monitoring namespace, then explicitly allow only the traffic each
+# component actually needs.
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: monitoring
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-scrape
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: prometheus
+  policyTypes:
+    - Ingress
+  ingress:
+    # Grafana queries Prometheus's API.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: grafana
+      ports:
+        - protocol: TCP
+          port: 9090
+    # Any namespace's pods with prometheus.io/scrape annotations still
+    # need to be scraped BY Prometheus (egress from Prometheus, not
+    # ingress to it) -- that direction isn't restricted here since this
+    # policy only governs inbound traffic to Prometheus itself.
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - protocol: TCP
+          port: 9090
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-alertmanager-access
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: alertmanager
+  policyTypes:
+    - Ingress
+  ingress:
+    # Prometheus sends alerts to Alertmanager's API.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9093
+    # Alertmanager cluster gossip between its own replicas (HA in prod --
+    # see environments/prod.yaml).
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alertmanager
+      ports:
+        - protocol: TCP
+          port: 9094
+        - protocol: UDP
+          port: 9094
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-grafana-ingress
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: grafana
+  policyTypes:
+    - Ingress
+  ingress:
+    # Only the ingress-nginx controller may reach Grafana directly --
+    # nothing else in the cluster needs to.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 3000
+
+---
+# IMPORTANT: default-deny-ingress above applies to EVERY pod in this
+# namespace (empty podSelector), including kube-state-metrics,
+# node-exporter, and prometheus-operator -- which the three policies above
+# don't cover. Without these additional policies, Prometheus would be
+# unable to scrape them at all post-hardening.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-kube-state-metrics-scrape
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kube-state-metrics
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8080
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-node-exporter-scrape
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: prometheus-node-exporter
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9100
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-operator-scrape
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kube-prometheus-stack-prometheus-operator
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8080
+    # Prometheus Operator's admission webhook (validates PrometheusRule/
+    # ServiceMonitor objects) is called by kube-apiserver directly, not by
+    # anything inside this namespace. If admission webhooks are enabled in
+    # this chart (check prometheusOperator.admissionWebhooks), you'll also
+    # need to allow ingress from the API server -- that source usually
+    # isn't expressible as a namespaceSelector (the API server typically
+    # isn't a pod in-cluster), so it needs a cluster-specific 'ipBlock'
+    # rule instead. Left as a deployment-specific follow-up rather than
+    # guessing your control plane's address here.

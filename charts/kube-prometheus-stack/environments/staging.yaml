@@ -1,0 +1,22 @@
+# Staging environment overlay -- merged on top of values.yaml by helmfile.
+# Closer to prod sizing but still single-replica; used to validate rule/
+# dashboard changes before they reach prod.
+prometheus:
+  prometheusSpec:
+    replicas: 1
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          resources:
+            requests:
+              storage: 20Gi
+    retention: 15d
+    retentionSize: "18GB"
+
+alertmanager:
+  alertmanagerSpec:
+    replicas: 1
+
+grafana:
+  persistence:
+    size: 10Gi

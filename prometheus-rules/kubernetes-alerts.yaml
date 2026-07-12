@@ -1,0 +1,177 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: kubernetes-alerts
+  namespace: monitoring
+  labels:
+    prometheus: k8s
+    role: alert-rules
+spec:
+  groups:
+    - name: kubernetes-cluster
+      rules:
+        - alert: KubeCPUOvercommit
+          expr: |
+            sum(namespace_cpu:kube_pod_container_resource_requests:sum) / sum(kube_node_status_allocatable{resource="cpu"}) > 1.5
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Cluster is overcommitted on CPU"
+            # Escaped for Helm engine bypass
+            description: "CPU requests are overcommitted by {{`{{ $value | humanizePercentage }}`}}"
+            runbook_url: "https://runbooks.example.com/kubernetes/KubeCPUOvercommit"
+
+        - alert: KubeMemoryOvercommit
+          expr: |
+            sum(namespace_memory:kube_pod_container_resource_requests:sum) / sum(kube_node_status_allocatable{resource="memory"}) > 1.5
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Cluster is overcommitted on memory"
+            description: "Memory requests are overcommitted by {{`{{ $value | humanizePercentage }}`}}"
+            runbook_url: "https://runbooks.example.com/kubernetes/KubeMemoryOvercommit"
+
+    - name: kubernetes-nodes
+      rules:
+        - alert: KubeNodeNotReady
+          expr: |
+            kube_node_status_condition{condition="Ready",status="true"} == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Node {{`{{ $labels.node }}`}} is not ready"
+            description: "Node {{`{{ $labels.node }}`}} has been not ready for more than 5 minutes"
+            runbook_url: "https://runbooks.example.com/kubernetes/KubeNodeNotReady"
+
+        - alert: KubeNodeDiskPressure
+          expr: |
+            kube_node_status_condition{condition="DiskPressure",status="true"} == 1
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Node {{`{{ $labels.node }}`}} has disk pressure"
+            description: "Node {{`{{ $labels.node }}`}} is reporting disk pressure"
+            runbook_url: "https://runbooks.example.com/kubernetes/KubeNodeDiskPressure"
+
+    - name: kubernetes-pods
+      rules:
+        - alert: KubePodCrashLooping
+          # Phase 3 fix: the old expr (rate(...) * 60 * 15 > 0) is just a
+          # roundabout way of asking "did at least one restart happen in
+          # the last 15 minutes?" -- a single restart from a normal rolling
+          # deploy tripped this CRITICAL alert. increase() over 15m gives an
+          # actual restart count, and we require more than 3 before paging,
+          # which tolerates a couple of restarts (deploys, OOM blips) while
+          # still catching genuine crash loops.
+          #
+          # The group_left(node) join onto kube_pod_info adds a 'node'
+          # label -- kube_pod_container_status_restarts_total doesn't carry
+          # one natively, but alertmanager.yaml's node-outage inhibition
+          # rule needs it to correlate this alert to a specific node.
+          expr: |
+            (increase(kube_pod_container_status_restarts_total[15m]) > 3)
+              * on(namespace, pod) group_left(node) kube_pod_info
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Pod {{`{{ $labels.namespace }}`}}/{{`{{ $labels.pod }}`}} is crash looping"
+            description: "Pod {{`{{ $labels.namespace }}`}}/{{`{{ $labels.pod }}`}} has restarted {{`{{ $value }}`}} times in the last 15 minutes"
+            runbook_url: "https://runbooks.example.com/kubernetes/KubePodCrashLooping"
+
+        - alert: KubePodNotReady
+          # group_left(node) join added in Phase 3 -- same reason as
+          # KubePodCrashLooping above: needed so alertmanager.yaml's
+          # node-outage inhibition rule can correlate this alert to a node.
+          expr: |
+            (sum by (namespace, pod) (max by(namespace, pod) (kube_pod_status_phase{phase=~"Pending|Unknown"}) * on(namespace, pod) group_left(owner_kind) max by(namespace, pod, owner_kind) (kube_pod_owner{owner_kind!="Job"})) > 0)
+              * on(namespace, pod) group_left(node) kube_pod_info
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pod {{`{{ $labels.namespace }}`}}/{{`{{ $labels.pod }}`}} is not ready"
+            description: "Pod {{`{{ $labels.namespace }}`}}/{{`{{ $labels.pod }}`}} has been in a non-ready state for more than 15 minutes"
+            runbook_url: "https://runbooks.example.com/kubernetes/KubePodNotReady"
+
+    - name: kubernetes-apiserver
+      rules:
+        - alert: KubeAPILatencyHigh
+          expr: |
+            histogram_quantile(0.99, rate(apiserver_request_duration_seconds_bucket{job="apiserver",subresource!="log",verb!~"WATCH|WATCHLIST|CONNECT"}[5m])) > 1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Kubernetes API server latency is high"
+            description: "API server 99th percentile latency is {{`{{ $value }}`}} seconds"
+            runbook_url: "https://runbooks.example.com/kubernetes/KubeAPILatencyHigh"
+
+        - alert: KubeClientErrors
+          expr: |
+            rate(apiserver_request_total{job="apiserver",code=~"5.."}[5m]) / rate(apiserver_request_total{job="apiserver"}[5m]) > 0.05
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Kubernetes API server is returning errors"
+            description: "API server error rate is {{`{{ $value | humanizePercentage }}`}}"
+            runbook_url: "https://runbooks.example.com/kubernetes/KubeClientErrors"
+
+    - name: kubernetes-deployments
+      rules:
+        - alert: KubeDeploymentReplicasMismatch
+          expr: |
+            kube_deployment_status_replicas_available / kube_deployment_spec_replicas < 0.9
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Deployment {{`{{ $labels.namespace }}`}}/{{`{{ $labels.deployment }}`}} has not enough replicas"
+            description: "Deployment {{`{{ $labels.namespace }}`}}/{{`{{ $labels.deployment }}`}} has only {{`{{ $value | humanizePercentage }}`}} of desired replicas available"
+            runbook_url: "https://runbooks.example.com/kubernetes/KubeDeploymentReplicasMismatch"
+
+        - alert: KubeHpaReplicasMaxedOut
+          expr: |
+            kube_horizontalpodautoscaler_status_current_replicas == kube_horizontalpodautoscaler_spec_max_replicas
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "HPA {{`{{ $labels.namespace }}`}}/{{`{{ $labels.horizontalpodautoscaler }}`}} is maxed out"
+            description: "HPA {{`{{ $labels.namespace }}`}}/{{`{{ $labels.horizontalpodautoscaler }}`}} has been at max replicas for more than 10 minutes"
+            runbook_url: "https://runbooks.example.com/kubernetes/KubeHpaReplicasMaxedOut"
+
+    - name: kubernetes-storage
+      rules:
+        # New in Phase 3: nothing previously watched Prometheus's own PVC.
+        # Retention (30d/30GB in prod) leaves headroom against the 50Gi
+        # claim, but rising cardinality could still exhaust disk with zero
+        # warning before this. Two-stage warning/critical on usage percent.
+        - alert: PrometheusPersistentVolumeFillingUp
+          expr: |
+            kubelet_volume_stats_available_bytes{namespace="monitoring", persistentvolumeclaim=~"prometheus-.*"}
+              / kubelet_volume_stats_capacity_bytes{namespace="monitoring", persistentvolumeclaim=~"prometheus-.*"} < 0.15
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Prometheus PVC {{`{{ $labels.persistentvolumeclaim }}`}} is filling up"
+            description: "Prometheus PVC {{`{{ $labels.persistentvolumeclaim }}`}} has less than 15% free space ({{`{{ $value | humanizePercentage }}`}} available)"
+            runbook_url: "https://runbooks.example.com/kubernetes/PrometheusPersistentVolumeFillingUp"
+
+        - alert: PrometheusPersistentVolumeFillingUpCritical
+          expr: |
+            kubelet_volume_stats_available_bytes{namespace="monitoring", persistentvolumeclaim=~"prometheus-.*"}
+              / kubelet_volume_stats_capacity_bytes{namespace="monitoring", persistentvolumeclaim=~"prometheus-.*"} < 0.05
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Prometheus PVC {{`{{ $labels.persistentvolumeclaim }}`}} is critically full"
+            description: "Prometheus PVC {{`{{ $labels.persistentvolumeclaim }}`}} has less than 5% free space ({{`{{ $value | humanizePercentage }}`}} available) -- TSDB writes may fail soon"
+            runbook_url: "https://runbooks.example.com/kubernetes/PrometheusPersistentVolumeFillingUpCritical"

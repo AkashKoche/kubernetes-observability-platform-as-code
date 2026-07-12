@@ -1,0 +1,59 @@
+# alertmanager/alertmanager.yaml
+#
+# Phase 4 NOTE: this file is now a human-readable REFERENCE only. It is no
+# longer read by kustomization.yaml (no secretGenerator points at it
+# anymore). The live config -- with the real Slack webhook URL injected
+# from AWS Secrets Manager -- is defined inline in
+# manifests/external-secrets/alertmanager-config-external-secret.yaml.
+# Keep this file in sync with that template when you change routing/
+# receivers/inhibition rules, since this is the version a human reads
+# first.
+global:
+  slack_api_url: '<injected from AWS Secrets Manager -- see alertmanager-config-external-secret.yaml>'
+
+route:
+  group_by: ['alertname', 'cluster', 'namespace']
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  receiver: 'slack-notifications'
+  routes:
+    - matchers:
+        - severity = critical
+      receiver: 'critical-slack'
+
+receivers:
+  - name: 'slack-notifications'
+    slack_configs:
+      - channel: '#monitoring'
+        send_resolved: true
+        text: "*Alert:* {{ .Annotations.summary }}\n*Description:* {{ .Annotations.description }}"
+
+  - name: 'critical-slack'
+    slack_configs:
+      - channel: '#alerts-critical'
+        send_resolved: true
+        text: "🚨 *CRITICAL:* {{ .Annotations.summary }}\n*Impact:* {{ .Annotations.description }}"
+
+# Phase 3 fix: without inhibition, a single node going NotReady used to
+# fire a separate KubePodNotReady/KubePodCrashLooping alert for every pod
+# scheduled on that node -- one root cause, dozens of pages. These rules
+# suppress the downstream pod/deployment noise while the node-level (or a
+# critical-level) alert is already firing for the same target.
+inhibit_rules:
+  # If a node is NotReady, don't also page for every pod that becomes
+  # not-ready or crash-loops as a direct consequence on that same node.
+  - source_matchers:
+      - alertname = KubeNodeNotReady
+    target_matchers:
+      - alertname =~ "KubePodNotReady|KubePodCrashLooping"
+    equal: ['node']
+
+  # A firing critical alert for a given alertname/namespace suppresses a
+  # warning-level alert with the same alertname/namespace -- avoids paging
+  # twice for the same underlying condition at two severities.
+  - source_matchers:
+      - severity = critical
+    target_matchers:
+      - severity = warning
+    equal: ['alertname', 'namespace']

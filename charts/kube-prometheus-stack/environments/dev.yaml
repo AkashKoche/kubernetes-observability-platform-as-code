@@ -1,0 +1,28 @@
+# Dev environment overlay -- merged on top of values.yaml by helmfile.
+# Small footprint, no HA, short retention.
+prometheus:
+  prometheusSpec:
+    replicas: 1
+    resources:
+      requests:
+        memory: 200Mi
+        cpu: 100m
+      limits:
+        memory: 512Mi
+        cpu: 500m
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          resources:
+            requests:
+              storage: 10Gi
+    retention: 3d
+    retentionSize: "8GB"
+
+alertmanager:
+  alertmanagerSpec:
+    replicas: 1
+
+grafana:
+  persistence:
+    size: 5Gi

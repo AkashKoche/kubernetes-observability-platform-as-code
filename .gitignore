@@ -1,0 +1,36 @@
+# ==========================================
+# Helm and Package Management
+# ==========================================
+# Ignore charts fetched via helmfile or helm dependency update
+charts/kube-prometheus-stack/charts/
+charts/kube-prometheus-stack/Chart.lock
+
+# Ignore helmfile temporary state files
+.helmfile/
+
+# ==========================================
+# Secrets and Sensitive Data
+# ==========================================
+# Block actual secret/config files that might contain tokens/webhooks
+# NOTE: Your ExternalSecrets templates are safe to commit, but local real secrets are not.
+*secret*.yaml
+*secret*.json
+!*external-secret*.yaml  # Explicitly allow your ExternalSecret manifests
+
+# Local environment overrides
+.env
+.env.*
+.direnv/
+
+# ==========================================
+# IDEs and OS-specific files
+# ==========================================
+.idea/
+.vscode/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.swp
+.DS_Store
+Thumbs.db

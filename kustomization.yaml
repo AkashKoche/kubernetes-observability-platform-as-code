@@ -1,0 +1,49 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: monitoring
+
+resources:
+  - prometheus-rules/kubernetes-alerts.yaml
+  # Phase 4: ExternalSecret/ClusterSecretStore objects that sync the real
+  # Grafana admin credentials and Alertmanager Slack webhook from AWS
+  # Secrets Manager, replacing the plaintext secretGenerator entries that
+  # used to live in this file.
+  - manifests/external-secrets/cluster-secret-store.yaml
+  - manifests/external-secrets/grafana-admin-external-secret.yaml
+  - manifests/external-secrets/alertmanager-config-external-secret.yaml
+  - manifests/external-secrets/custom-app-metrics-basic-auth-external-secret.yaml
+  # Phase 4: NetworkPolicies restricting who can reach Prometheus,
+  # Alertmanager, and Grafana.
+  - manifests/network-policies/monitoring-network-policies.yaml
+
+# Fixed names are required (not hashed) because values.yaml and the
+# Prometheus/Alertmanager specs reference these secret/configmap names
+# directly (existingSecret, additionalScrapeConfigsSecret.name, etc).
+generatorOptions:
+  disableNameSuffixHash: true
+
+configMapGenerator:
+  - name: grafana-dashboard-api-server
+    files:
+      - grafana-dashboards/api-server.json
+    labels:
+      grafana_dashboard: "1"
+  - name: grafana-dashboard-kubernetes-cluster
+    files:
+      - grafana-dashboards/kubernetes-cluster.json
+    labels:
+      grafana_dashboard: "1"
+
+secretGenerator:
+  # grafana-admin and alertmanager-custom-config are no longer generated
+  # here (Phase 4) -- they're now produced by the ExternalSecret objects
+  # above, sourced live from AWS Secrets Manager rather than committed to
+  # git. This generator is left for the additional-scrape-configs secret
+  # only, which currently contains no live credentials (see
+  # manifests/additional-scrapes/custom-app-metrics.yaml -- basic_auth is
+  # commented out). If real scrape credentials are added there, move that
+  # generator to an ExternalSecret too, following the same pattern.
+  - name: custom-additional-scrape-configs-secret
+    files:
+      - custom-app-metrics.yaml=manifests/additional-scrapes/custom-app-metrics.yaml
